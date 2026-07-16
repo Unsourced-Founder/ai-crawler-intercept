@@ -1,0 +1,10 @@
+name = "ai-crawler-intercept"
+main = "src/index.js"
+compatibility_date = "2026-07-01"
+
+# Route this Worker in front of the site (or path) you want to monitor, e.g.:
+#   routes = [{ pattern = "example.com/*", zone_name = "example.com" }]
+
+# Optional: forward every verdict as JSON to your own endpoint.
+# [vars]
+# LOG_WEBHOOK = "https://your-endpoint.example/ingest"

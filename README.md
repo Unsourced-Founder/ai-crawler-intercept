@@ -32,16 +32,16 @@ For every request it recognises as an AI crawler, it emits one JSON log line:
 
 `verdict` is one of:
 
-- **`verified`** — the IP's reverse DNS resolves to the operator's domain *and* that hostname forward-resolves back to the same IP (FCrDNS passes).
-- **`impostor`** — a positive contradiction: no reverse DNS, or it points at someone else's domain, or the forward lookup doesn't confirm it.
-- **`unverifiable`** — the operator publishes no reverse-DNS footprint to check against (see [Coverage](#coverage)). Never treated as an impostor.
+- **`verified`** — proven either by the operator's **published IP ranges** (the request IP falls inside their authoritative CIDR list) or by **forward-confirmed reverse DNS** (rDNS resolves to the operator *and* forward-confirms back to the same IP).
+- **`impostor`** — a positive contradiction: the IP sits outside the operator's complete published range, or its reverse DNS is missing, points at someone else's domain, or fails forward confirmation.
+- **`unverifiable`** — the operator publishes neither a checkable IP range nor an rDNS footprint (e.g. `Bytespider`, `CCBot`), or its published feed couldn't be fetched this time. Never treated as an impostor.
 
 `kind` tells you *why* the bot came: `train` (feeds a model), `search` (indexes for a citable answer engine), or `user` (fetched live for someone's prompt). `search` and `user` are the stronger "you can be cited now" signals.
 
 ## Quick start
 
 ```bash
-git clone https://github.com/<your-org>/ai-crawler-intercept
+git clone https://github.com/Unsourced-Founder/ai-crawler-intercept
 cd ai-crawler-intercept
 npm install
 npx wrangler login
@@ -64,21 +64,28 @@ To ship the verdicts somewhere permanent (a database, a Slack webhook, your own 
 
 ## How verification works
 
-`verify()` in [`src/index.js`](src/index.js) does forward-confirmed reverse DNS over DNS-over-HTTPS, so it needs no special runtime:
+`verify()` in [`src/index.js`](src/index.js) tries two independent proofs, whichever the operator supports. Both run in `ctx.waitUntil()`, so they never add latency to the response.
+
+**1. Published IP ranges.** The big operators publish the exact CIDRs their crawlers fetch from as JSON (`{"prefixes":[{"ipv4Prefix":"…"}]}`). The Worker fetches that list live (cached at the edge), then checks the request IP against it with IPv4/IPv6 CIDR maths. An IP **inside** a cleanly-fetched, authoritative list is proof; an IP **outside** a complete list is an impostor. This is the only way to verify `GPTBot` and `ClaudeBot`, which expose no usable rDNS. If the feed can't be fetched, the bot falls back to `unverifiable` — a real crawler is never wrongly accused.
+
+**2. Forward-confirmed reverse DNS**, over DNS-over-HTTPS, so it needs no special runtime:
 
 1. **Reverse:** look up the `PTR` record for the crawler's IP.
 2. **Ownership:** the resulting hostname must end in one of the operator's published rDNS suffixes (e.g. Googlebot → `.googlebot.com`).
 3. **Forward-confirm:** resolve that hostname's `A` record and require the original IP back. A `PTR` record alone is attacker-controllable, so it's never trusted on its own.
 
-All three must pass for `verified`. The DNS work runs in `ctx.waitUntil()`, so it never adds latency to the response.
+Any single `verified` wins; a positive contradiction from either path is an `impostor`; otherwise the verdict is `unverifiable`.
 
 ## Coverage
 
-The crawler list lives in [`src/bots.js`](src/bots.js) with a source for each entry. Some operators verify cleanly by rDNS (Googlebot, Bingbot, Applebot, PerplexityBot). Others — OpenAI's `GPTBot`, Anthropic's `ClaudeBot` — publish **authoritative IP ranges as JSON** instead of rDNS; for those, this v1 reports `unverifiable` and the entry carries the `ranges` URL so you can add a range check. That's a great first PR.
+The crawler list lives in [`src/bots.js`](src/bots.js) with a source for each entry. Identity is proven two ways, whichever the operator supports:
+
+- **Published IP ranges** — OpenAI (`GPTBot`, `OAI-SearchBot`, `ChatGPT-User`) and Anthropic (`ClaudeBot`, `Claude-User`) expose no usable rDNS but publish their crawler CIDRs as JSON. The Worker fetches that list live and checks the request IP against it. This is the only way to verify those two, and it is built in.
+- **Forward-confirmed reverse DNS** — Googlebot, Bingbot, Applebot and PerplexityBot verify cleanly by rDNS. Google, Apple and Perplexity also publish ranges, which the Worker uses as a second path so a real bot still verifies when its rDNS is flaky.
 
 **Known limitations (honest ones):**
-- IPv4 only for now (IPv6 PTR reversal is a TODO).
-- rDNS-based verification only in v1; IP-range checking is documented but not yet built in.
+- Range verification covers IPv4 and IPv6; rDNS verification is IPv4 only for now (IPv6 `PTR` reversal is a TODO).
+- A published list is only treated as authoritative when it fetches cleanly. If an operator's feed is down, its bots fall back to `unverifiable`, never `impostor`.
 - The bot list is a snapshot — operators add and rename crawlers. PRs with a citation are welcome.
 
 ## Contributing

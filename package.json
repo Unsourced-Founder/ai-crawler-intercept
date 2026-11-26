@@ -1,9 +1,11 @@
 {
   "name": "ai-crawler-intercept",
-  "version": "1.0.0",
-  "description": "A transparent Cloudflare Worker that detects AI crawlers, verifies each one with forward-confirmed reverse DNS, and logs the verdict. Evidence, not blocking.",
+  "version": "1.2.0",
+  "description": "A transparent Cloudflare Worker that detects AI crawlers, checks each one against published IP ranges or forward-confirmed reverse DNS, and logs the verdict. Evidence, not blocking.",
   "type": "module",
   "scripts": {
+    "test": "node test/test.mjs",
+    "test:feeds": "node test/test.mjs --feeds",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "tail": "wrangler tail --format pretty"

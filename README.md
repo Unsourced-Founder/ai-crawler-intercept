@@ -1,6 +1,6 @@
 # ai-crawler-intercept
 
-**A transparent Cloudflare Worker that detects AI crawlers at the edge, checks each one's claimed identity against published IP ranges or forward-confirmed reverse DNS, and logs the verdict.** (v1.2)
+**A transparent Cloudflare Worker that detects AI crawlers at the edge, checks each one's claimed identity against published IP ranges or forward-confirmed reverse DNS, and logs the verdict.** (v1.2.1)
 
 It does **not** block anything. A line in your logs that says `GPTBot` or `PerplexityBot` isn't proof an AI read your page — a user-agent is just a string anyone can send. This Worker turns that claim into evidence: it checks the request against the operator's real network identity and records whether the crawler was **verified**, an **impostor**, or **unverifiable** — then gets out of the way and passes the request through untouched.
 
@@ -33,8 +33,8 @@ For every request it recognises as an AI crawler, it emits one JSON log line:
 `verdict` is one of:
 
 - **`verified`** — proven either by the operator's **published IP ranges** (the request IP falls inside their authoritative CIDR list) or by **forward-confirmed reverse DNS** (rDNS resolves to the operator *and* forward-confirms back to the same IP).
-- **`impostor`** — a positive contradiction: the IP sits outside the operator's complete published range, or, for crawlers checked by reverse DNS, it is missing, points at someone else's domain, or fails forward confirmation.
-- **`unverifiable`** — this Worker has no published range or rDNS suffix for the crawler (e.g. `Bytespider`, the Meta and xAI crawlers), or a lookup or feed fetch failed this time. Never treated as an impostor.
+- **`impostor`** — the request failed the checks this Worker has for that crawler: the IP is not in any of its configured published range lists (all of which were read in full), or, for crawlers also checked by reverse DNS, the DNS record is missing, points at someone else's domain, or fails forward confirmation. It is a strong signal, not proof: published lists and DNS records can lag.
+- **`unverifiable`** — this Worker has no published range or rDNS suffix for the crawler (e.g. `Bytespider`, the Meta and xAI crawlers), a feed could not be fetched or fully read, or a lookup failed with nothing else to decide on. Amazonbot, and `Claude-User` requests whose user agent mentions `claude-code`, can be `verified` or `unverifiable` but are never called `impostor`.
 
 `kind` tells you *why* the bot came: `train` (model training and related crawling), `search` (indexes for a search or answer engine), `user` (fetched live for a person), `ads` (ad page checks), `scrape` (bulk data collection) or `unknown`.
 
@@ -66,7 +66,7 @@ To ship the verdicts somewhere permanent (a database, a Slack webhook, your own 
 
 `verify()` in [`src/verify.js`](src/verify.js) tries two independent proofs, whichever the operator supports. Both run in `ctx.waitUntil()`, so they never add latency to the response.
 
-**1. Published IP ranges.** Many operators publish the exact CIDRs their crawlers fetch from as JSON (`{"prefixes":[{"ipv4Prefix":"…"}]}`). The Worker fetches that list live (cached at the edge), then checks the request IP against it with IPv4/IPv6 CIDR maths. An IP **inside** a cleanly-fetched, authoritative list is proof; an IP **outside** all of that crawler's lists is an impostor. If any of those feeds can't be fetched, absence from the others proves nothing, so the range check does not accuse.
+**1. Published IP ranges.** Many operators publish the exact CIDRs their crawlers fetch from as JSON (`{"prefixes":[{"ipv4Prefix":"…"}]}`). The Worker fetches that list live (cached at the edge), then checks the request IP against it with IPv4/IPv6 CIDR maths. An IP **inside** a cleanly-fetched, authoritative list is proof; an IP **outside** all of that crawler's lists is an impostor (except for crawlers that are never accused). If any of those feeds can't be fetched or fully read, absence from the others proves nothing, so the request is not called an impostor.
 
 **2. Forward-confirmed reverse DNS**, over DNS-over-HTTPS, so it needs no special runtime:
 
@@ -74,7 +74,7 @@ To ship the verdicts somewhere permanent (a database, a Slack webhook, your own 
 2. **Ownership:** the resulting hostname must end in one of the operator's published rDNS suffixes (e.g. Googlebot → `.googlebot.com`).
 3. **Forward-confirm:** resolve that hostname's `A` record and require the original IP back. A `PTR` record alone is attacker-controllable, so it's never trusted on its own.
 
-Any single `verified` wins; a positive contradiction from either path is an `impostor`; otherwise the verdict is `unverifiable`.
+Any single `verified` wins. Otherwise a failed check from either path is an `impostor`, unless a range feed was unavailable or partly unreadable, or the crawler is one that is never accused; then it is `unverifiable`.
 
 ## Coverage
 
@@ -84,7 +84,7 @@ Any single `verified` wins; a positive contradiction from either path is an `imp
 |---|---|
 | Published IP ranges | GPTBot, OAI-SearchBot, ChatGPT-User, OAI-AdsBot, ClaudeBot, Claude-SearchBot, Claude-User, PerplexityBot, Perplexity-User, CCBot, Google-CloudVertexBot, Google-Agent, Google-GeminiNotebook, Google-NotebookLM, Google-Read-Aloud, DuckAssistBot, MistralAI-User |
 | Ranges and rDNS | Googlebot, GoogleOther, Bingbot, Applebot |
-| rDNS only | Amazonbot |
+| rDNS only, never called impostor | Amazonbot |
 | Detected only (always `unverifiable`) | Meta-ExternalAgent, Meta-ExternalFetcher, Meta-WebIndexer, Meta-ExternalAds, GrokBot, xAI-Grok, Grok-DeepSearch, Bytespider, cohere-ai, Diffbot, YouBot, omgilibot, PetalBot, Timpibot, BrightBot |
 
 **`Google-Extended` and `Applebot-Extended` are not listed.** They are robots.txt control tokens, not crawlers with their own user agent, so a request claiming to be one is not logged as that crawler. Manage them in `robots.txt`.

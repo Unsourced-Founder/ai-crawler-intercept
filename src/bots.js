@@ -9,6 +9,8 @@
 // `ranges` — the operator's published crawler IP ranges as JSON
 //            ({"prefixes":[{"ipv4Prefix"|"ipv6Prefix":"…"}]}).
 //
+// `neverAccuse` — we can confirm this crawler but cannot rule a request out, so a
+//            failed check is "unverifiable", never "impostor".
 // A crawler with neither `rdns` nor `ranges` is always logged as "unverifiable".
 // Corrections and additions with a link to the operator's own docs are welcome.
 
@@ -20,7 +22,8 @@ const GOOGLE_CRAWLERS = [google('common-crawlers'), google('special-crawlers')]
 const GOOGLE_FETCHERS = [google('user-triggered-fetchers-google'), google('user-triggered-fetchers')]
 const GOOGLE_RDNS = ['.googlebot.com', '.google.com']
 
-const bot = (ua, op, kind, ranges = [], rdns = []) => ({ ua, op, kind, ranges, rdns })
+const bot = (ua, op, kind, ranges = [], rdns = [], opts = {}) =>
+  ({ ua, op, kind, ranges, rdns, ...opts })
 
 export const BOTS = [
   bot('ChatGPT-User',          'OpenAI',       'user',    openai('chatgpt-user')),
@@ -35,14 +38,15 @@ export const BOTS = [
   bot('CCBot',                 'Common Crawl', 'train',   ['https://index.commoncrawl.org/ccbot.json']),
   bot('Googlebot',             'Google',       'search',  GOOGLE_CRAWLERS, GOOGLE_RDNS),
   bot('GoogleOther',           'Google',       'train',   GOOGLE_CRAWLERS, GOOGLE_RDNS),
-  bot('Google-CloudVertexBot', 'Google',       'train',   [google('special-crawlers')]),
+  bot('Google-CloudVertexBot', 'Google',       'train',   GOOGLE_CRAWLERS),
   bot('Google-Agent',          'Google',       'user',    [google('user-triggered-agents')]),
   bot('Google-GeminiNotebook', 'Google',       'user',    GOOGLE_FETCHERS),
   bot('Google-NotebookLM',     'Google',       'user',    GOOGLE_FETCHERS),
   bot('Google-Read-Aloud',     'Google',       'user',    GOOGLE_FETCHERS),
   bot('Bingbot',               'Microsoft',    'search',  ['https://www.bing.com/toolbox/bingbot.json'], ['.search.msn.com']),
   bot('Applebot',              'Apple',        'search',  ['https://search.developer.apple.com/applebot.json'], ['.applebot.apple.com']),
-  bot('Amazonbot',             'Amazon',       'train',   [], ['.crawl.amazonbot.amazon']),
+  // Genuine Amazonbot addresses do not all pass reverse DNS.
+  bot('Amazonbot',             'Amazon',       'train',   [], ['.crawl.amazonbot.amazon'], { neverAccuse: true }),
   bot('DuckAssistBot',         'DuckDuckGo',   'user',    ['https://duckduckgo.com/duckassistbot.json']),
   bot('MistralAI-User',        'Mistral',      'user',    ['https://mistral.ai/mistralai-user-ips.json']),
   bot('Meta-ExternalAgent',    'Meta',         'train'),
@@ -70,5 +74,10 @@ const ROBOTS_ONLY = /(google|applebot)-extended/g
 export function matchBot(ua) {
   if (!ua) return null
   const lower = ua.toLowerCase().replace(ROBOTS_ONLY, '')
-  return BOTS.find((b) => lower.includes(b.ua.toLowerCase())) || null
+  const found = BOTS.find((b) => lower.includes(b.ua.toLowerCase())) || null
+  // Claude Code fetches from the user's own machine, outside Anthropic's ranges.
+  if (found?.ua === 'Claude-User' && lower.includes('claude-code')) {
+    return { ...found, neverAccuse: true }
+  }
+  return found
 }

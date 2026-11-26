@@ -13,9 +13,12 @@ if (!live) {
     if (down.has(url) || down.has(u.hostname)) return new Response('', { status: 503 })
     if (u.hostname === 'cloudflare-dns.com') {
       const a = answers[`${u.searchParams.get('name')} ${u.searchParams.get('type')}`]
-      return Response.json(a ? { Status: 0, Answer: [{ data: a }] } : { Status: 3 })
+      const type = u.searchParams.get('type') === 'PTR' ? 12 : 1
+      const list = [a].flat().map((d) => (typeof d === 'string' ? { type, data: d } : d))
+      return Response.json(a ? { Status: 0, Answer: list } : { Status: 3 })
     }
-    return Response.json({ prefixes: [{ ipv4Prefix: '192.0.2.0/24' }, { ipv6Prefix: '2001:db8::/32' }] })
+    const extra = u.hostname === 'duckduckgo.com' ? [{ ipv4Prefix: '203.0.113.0/' }] : []
+    return Response.json({ prefixes: [{ ipv4Prefix: '192.0.2.0/24' }, { ipv6Prefix: '2001:db8::/32' }, ...extra] })
   }
 }
 
@@ -24,6 +27,7 @@ if (live) {
   for (const url of urls) {
     const nets = await fetchRanges(url)
     assert.ok(nets && nets.length, `feed failed: ${url}`)
+    assert.equal(nets.partial, false, `feed partly unreadable: ${url}`)
     console.log(String(nets.length).padStart(5), url)
   }
   console.log(`${urls.length} feeds OK`)
@@ -32,7 +36,11 @@ if (live) {
   assert.equal(await verify('192.0.2.1', matchBot('GPTBot')), 'impostor')
   console.log('live verify OK')
 } else {
-  // Failed-feed case first, while the range cache is empty.
+  // Failed-feed cases first, while the range cache is empty.
+  const apple = matchBot('Applebot')
+  down = new Set([apple.ranges[0]])
+  assert.equal(await verify('198.51.100.1', apple), 'unverifiable') // feed down, no PTR
+  down = new Set()
   const notebook = matchBot('Google-NotebookLM')
   down = new Set([notebook.ranges[1]])
   assert.equal(await verify('198.51.100.1', notebook), 'unverifiable')
@@ -58,9 +66,41 @@ if (live) {
   answers['1.100.51.198.in-addr.arpa PTR'] = 'a.crawl.amazonbot.amazon.'
   answers['a.crawl.amazonbot.amazon A'] = '198.51.100.1'
   assert.equal(await verify('198.51.100.1', amazon), 'verified')
-  assert.equal(await verify('198.51.100.2', amazon), 'impostor')
+  assert.equal(await verify('198.51.100.2', amazon), 'unverifiable') // never accused
+
+  const bing = matchBot('Bingbot')
+  assert.equal(await verify('198.51.100.2', bing), 'impostor') // no PTR, list complete
+  // CNAME in the answer, and the confirming name is not the first PTR.
+  answers['3.100.51.198.in-addr.arpa PTR'] = [
+    { type: 5, data: '3.sub.100.51.198.in-addr.arpa.' },
+    'stale.search.msn.com.',
+    'b.search.msn.com.',
+  ]
+  answers['b.search.msn.com A'] = '198.51.100.3'
+  assert.equal(await verify('198.51.100.3', bing), 'verified')
+  answers['b.search.msn.com A'] = '198.51.100.99'
+  assert.equal(await verify('198.51.100.3', bing), 'impostor')
   down = new Set(['cloudflare-dns.com'])
   assert.equal(await verify('198.51.100.2', amazon), 'unverifiable')
+  down = new Set()
+
+  const code = matchBot('Claude-User (claude-code/2.1.0)')
+  assert.equal(await verify('198.51.100.1', code), 'unverifiable')
+  assert.equal(await verify('192.0.2.1', code), 'verified')
+  assert.equal(await verify('198.51.100.1', matchBot('Claude-User/1.0')), 'impostor')
+
+  assert.equal(parseCidr('1.2.3.4/'), null)
+  assert.equal(parseCidr('1.2.3.4/0'), null)
+  assert.equal(parseCidr('1..3.4/24'), null)
+  assert.equal(parseCidr('2001:db8::1g/32'), null)
+  const duck = matchBot('DuckAssistBot') // its mocked feed has one bad entry
+  assert.equal(await verify('192.0.2.1', duck), 'verified')
+  assert.equal(await verify('203.0.113.1', duck), 'unverifiable')
+
+  assert.deepEqual(
+    matchBot('Google-CloudVertexBot').ranges,
+    matchBot('Googlebot').ranges,
+  )
 
   assert.equal(signatureInfo(new Headers()), null)
   assert.deepEqual(

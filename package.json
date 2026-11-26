@@ -1,6 +1,6 @@
 {
   "name": "ai-crawler-intercept",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A transparent Cloudflare Worker that detects AI crawlers, checks each one against published IP ranges or forward-confirmed reverse DNS, and logs the verdict. Evidence, not blocking.",
   "type": "module",
   "scripts": {

@@ -3,7 +3,8 @@
 //
 // Two independent proofs, whichever the operator supports (see verify.js):
 //   1. Published IP ranges — a request IP inside the operator's live-fetched list is
-//      verified; outside every one of its lists it is an impostor.
+//      verified; outside every one of its lists it is an impostor
+//      (with exceptions: see verify.js and bots.js).
 //   2. Forward-confirmed reverse DNS (FCrDNS).
 //
 // It does NOT block anything. Route it in front of your site (see README) and read the

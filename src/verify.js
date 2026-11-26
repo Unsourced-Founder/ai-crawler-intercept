@@ -1,6 +1,8 @@
 // Identity checks: published IP ranges and forward-confirmed reverse DNS.
 
 const DOH = 'https://cloudflare-dns.com/dns-query'
+const DNS_TYPE = { A: 1, PTR: 12 }
+const MAX_PTR_HOSTS = 5
 
 async function dohJson(name, type) {
   const url = `${DOH}?name=${encodeURIComponent(name)}&type=${type}`
@@ -8,7 +10,10 @@ async function dohJson(name, type) {
   if (!res.ok) return null
   const data = await res.json()
   if (data.Status !== 0 && data.Status !== 3) return null // resolver error (3 = no such name)
-  return (data.Answer || []).map((a) => (a.data || '').replace(/\.$/, '').toLowerCase())
+  // The answer section can also carry CNAMEs on the way to the record we asked for.
+  return (data.Answer || [])
+    .filter((a) => a.type === DNS_TYPE[type])
+    .map((a) => (a.data || '').replace(/\.$/, '').toLowerCase())
 }
 
 // ── IP / CIDR maths (IPv4 + IPv6, as BigInt) ─────────────────────────────────
@@ -25,7 +30,7 @@ function parseIp(ip) {
   let v = 0n
   for (const o of parts) {
     const x = Number(o)
-    if (!Number.isInteger(x) || x < 0 || x > 255) return null
+    if (!/^\d{1,3}$/.test(o) || x > 255) return null
     v = (v << 8n) | BigInt(x)
   }
   return { bits: 32, v }
@@ -49,10 +54,8 @@ function v6ToBigInt(ip) {
   if (hextets.length !== 8) return null
   let v = 0n
   for (const hx of hextets) {
-    if (hx === '' || hx.length > 4) return null
-    const x = parseInt(hx, 16)
-    if (Number.isNaN(x) || x < 0 || x > 0xffff) return null
-    v = (v << 16n) | BigInt(x)
+    if (!/^[0-9a-f]{1,4}$/i.test(hx)) return null
+    v = (v << 16n) | BigInt(parseInt(hx, 16))
   }
   return v
 }
@@ -62,8 +65,10 @@ export function parseCidr(cidr) {
   const addr = slash === -1 ? cidr : cidr.slice(0, slash)
   const a = parseIp(addr)
   if (!a) return null
-  const prefix = slash === -1 ? a.bits : Number(cidr.slice(slash + 1))
-  if (!Number.isInteger(prefix) || prefix < 0 || prefix > a.bits) return null
+  const len = slash === -1 ? String(a.bits) : cidr.slice(slash + 1)
+  const prefix = Number(len)
+  // An empty or zero length would match every address.
+  if (!/^\d{1,3}$/.test(len) || prefix < 1 || prefix > a.bits) return null
   return { bits: a.bits, base: a.v, prefix }
 }
 
@@ -76,7 +81,7 @@ function ipInCidr(addr, net) {
 // ── Published IP-range verification ──────────────────────────────────────────
 // Fetch an operator's published ranges JSON (cached per isolate AND at the CF edge),
 // parse it into networks. Returns null on any failure — we never adjudicate against a
-// list we couldn't fetch, so a real bot is never wrongly called an impostor.
+// list we couldn't fetch.
 
 const RANGE_TTL_MS = 12 * 60 * 60 * 1000 // operators refresh on the order of hours/days
 const rangeCache = new Map() // url -> { expires, nets }
@@ -93,16 +98,19 @@ export async function fetchRanges(url) {
     if (!res.ok) return null
     const raw = await res.json()
     const nets = []
+    let partial = false
     for (const entry of raw.prefixes || []) {
-      const cidr = entry.ipv4Prefix || entry.ipv6Prefix || entry.ipPrefix
-      if (!cidr) continue
-      const net = parseCidr(cidr)
+      const cidr = entry?.ipv4Prefix || entry?.ipv6Prefix || entry?.ipPrefix
+      const net = typeof cidr === 'string' ? parseCidr(cidr) : null
       if (net) nets.push(net)
+      else partial = true
     }
     // An empty parse means the feed shape changed — treat as unfetchable, not "block
     // everything". Don't cache it, so we retry next request rather than serving [].
     if (nets.length === 0) return null
-    rangeCache.set(url, { expires: now + RANGE_TTL_MS, nets })
+    // A list we could only partly read can confirm an address but not rule one out.
+    nets.partial = partial
+    if (!partial) rangeCache.set(url, { expires: now + RANGE_TTL_MS, nets })
     return nets
   } catch (_) {
     return null // network / JSON failure — can't adjudicate by range
@@ -111,7 +119,7 @@ export async function fetchRanges(url) {
 
 // 'in'  — IP is inside a live, authoritative published range (proof of identity)
 // 'out' — every list for this crawler fetched cleanly and the IP was in none of them
-// 'unfetchable' — a list was missing, so absence from the others decides nothing
+// 'unfetchable' — a list was missing or partly unreadable, so absence decides nothing
 async function checkRanges(addr, urls) {
   let allLive = true
   for (const url of urls) {
@@ -121,6 +129,7 @@ async function checkRanges(addr, urls) {
       continue
     }
     if (nets.some((n) => ipInCidr(addr, n))) return 'in'
+    if (nets.partial) allLive = false
   }
   return allLive ? 'out' : 'unfetchable'
 }
@@ -144,19 +153,22 @@ async function fcrdns(ip, bot) {
   const hosts = await dohJson(rev, 'PTR')
   if (hosts === null) return 'unverifiable' // lookup failed — never accuse on that
   if (hosts.length === 0) return 'impostor' // claims a bot with rDNS, but has none
-  const host = hosts[0]
+  const owned = hosts.filter((h) => bot.rdns.some((suffix) => h.endsWith(suffix)))
+  if (owned.length === 0) return 'impostor' // PTR points at someone else's domain
+  // Too many names to check them all: a miss would prove nothing.
+  let undecided = owned.length > MAX_PTR_HOSTS
 
-  const ownedByOperator = bot.rdns.some((suffix) => host.endsWith(suffix))
-  if (!ownedByOperator) return 'impostor' // PTR points at someone else's domain
-
-  const forward = await dohJson(host, 'A')
-  if (forward === null) return 'unverifiable'
-  if (!forward.includes(ip)) return 'impostor' // PTR not confirmed by forward lookup
-  return 'verified'
+  for (const host of owned.slice(0, MAX_PTR_HOSTS)) {
+    const forward = await dohJson(host, 'A')
+    if (forward === null) undecided = true
+    else if (forward.includes(ip)) return 'verified'
+  }
+  return undecided ? 'unverifiable' : 'impostor' // PTR not confirmed by forward lookup
 }
 
 // Combine both proofs. Any single "verified" wins; a positive contradiction from either
 // path is an impostor; otherwise we can't say, and never accuse.
+// A missing range list or a `neverAccuse` crawler can only end verified or unverifiable.
 // Returns "verified" | "impostor" | "unverifiable".
 export async function verify(ip, bot) {
   const addr = parseIp(ip)
@@ -173,12 +185,12 @@ export async function verify(ip, bot) {
   if (bot.rdns && bot.rdns.length) {
     const r = await fcrdns(ip, bot).catch(() => 'unverifiable')
     if (r === 'verified') return 'verified'
-    if (r === 'impostor') return 'impostor'
-    // 'unverifiable' → fall through
+    if (r === 'impostor' && rangeResult !== 'unfetchable' && !bot.neverAccuse) return 'impostor'
+    // otherwise fall through
   }
 
   // 3) An authoritative published list was fetched and the IP was absent from it.
-  if (rangeResult === 'out') return 'impostor'
+  if (rangeResult === 'out' && !bot.neverAccuse) return 'impostor'
 
   return 'unverifiable'
 }

@@ -145,13 +145,15 @@ function ptrName(ip) {
 
 // Forward-confirmed reverse DNS: the IP's PTR must resolve to a host under one of the
 // operator's domains, AND that host must forward-resolve back to the same IP.
-// Returns "verified" | "impostor" | "unverifiable". Caller guarantees bot.rdns is set.
+// Returns "verified", "impostor", "error" (a lookup failed or could not be completed, so
+// nothing may be concluded) or "unchecked" (IPv6: this path does not apply).
+// Caller guarantees bot.rdns is set.
 async function fcrdns(ip, bot) {
   const rev = ptrName(ip)
-  if (!rev) return 'unverifiable' // e.g. an IPv6 client — leave it to range checks
+  if (!rev) return 'unchecked' // e.g. an IPv6 client: leave it to range checks
 
   const hosts = await dohJson(rev, 'PTR')
-  if (hosts === null) return 'unverifiable' // lookup failed — never accuse on that
+  if (hosts === null) return 'error' // lookup failed: never accuse on that
   if (hosts.length === 0) return 'impostor' // claims a bot with rDNS, but has none
   const owned = hosts.filter((h) => bot.rdns.some((suffix) => h.endsWith(suffix)))
   if (owned.length === 0) return 'impostor' // PTR points at someone else's domain
@@ -163,12 +165,13 @@ async function fcrdns(ip, bot) {
     if (forward === null) undecided = true
     else if (forward.includes(ip)) return 'verified'
   }
-  return undecided ? 'unverifiable' : 'impostor' // PTR not confirmed by forward lookup
+  return undecided ? 'error' : 'impostor' // PTR not confirmed by forward lookup
 }
 
 // Combine both proofs. Any single "verified" wins; a positive contradiction from either
 // path is an impostor; otherwise we can't say, and never accuse.
-// A missing range list or a `neverAccuse` crawler can only end verified or unverifiable.
+// A missing range list, a failed DNS lookup or a `neverAccuse` crawler can only end
+// verified or unverifiable.
 // Returns "verified" | "impostor" | "unverifiable".
 export async function verify(ip, bot) {
   const addr = parseIp(ip)
@@ -183,8 +186,10 @@ export async function verify(ip, bot) {
 
   // 2) Forward-confirmed reverse DNS.
   if (bot.rdns && bot.rdns.length) {
-    const r = await fcrdns(ip, bot).catch(() => 'unverifiable')
+    const r = await fcrdns(ip, bot).catch(() => 'error')
     if (r === 'verified') return 'verified'
+    // The address might have passed DNS, so a range miss alone must not accuse it.
+    if (r === 'error') return 'unverifiable'
     if (r === 'impostor' && rangeResult !== 'unfetchable' && !bot.neverAccuse) return 'impostor'
     // otherwise fall through
   }

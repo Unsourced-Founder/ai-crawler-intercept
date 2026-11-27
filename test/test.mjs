@@ -84,6 +84,19 @@ if (live) {
   assert.equal(await verify('198.51.100.2', amazon), 'unverifiable')
   down = new Set()
 
+  // DNS resolver down plus a range miss is unverifiable; IPv6 (rDNS not checked) is not.
+  for (const name of ['Googlebot', 'Bingbot', 'Applebot']) {
+    down = new Set(['cloudflare-dns.com'])
+    assert.equal(await verify('198.51.100.1', matchBot(name)), 'unverifiable')
+    assert.equal(await verify('192.0.2.1', matchBot(name)), 'verified')
+    assert.equal(await verify('2001:dead::1', matchBot(name)), 'impostor')
+    down = new Set()
+  }
+  answers['b.search.msn.com A'] = '198.51.100.3'
+  down = new Set(['https://cloudflare-dns.com/dns-query?name=b.search.msn.com&type=A', 'https://cloudflare-dns.com/dns-query?name=stale.search.msn.com&type=A'])
+  assert.equal(await verify('198.51.100.3', bing), 'unverifiable') // forward lookup failed
+  down = new Set()
+
   const code = matchBot('Claude-User (claude-code/2.1.0)')
   assert.equal(await verify('198.51.100.1', code), 'unverifiable')
   assert.equal(await verify('192.0.2.1', code), 'verified')

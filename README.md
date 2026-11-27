@@ -1,6 +1,6 @@
 # ai-crawler-intercept
 
-**A transparent Cloudflare Worker that detects AI crawlers at the edge, checks each one's claimed identity against published IP ranges or forward-confirmed reverse DNS, and logs the verdict.** (v1.2.1)
+**A transparent Cloudflare Worker that detects AI crawlers at the edge, checks each one's claimed identity against published IP ranges or forward-confirmed reverse DNS, and logs the verdict.** (v1.2.2)
 
 It does **not** block anything. A line in your logs that says `GPTBot` or `PerplexityBot` isn't proof an AI read your page — a user-agent is just a string anyone can send. This Worker turns that claim into evidence: it checks the request against the operator's real network identity and records whether the crawler was **verified**, an **impostor**, or **unverifiable** — then gets out of the way and passes the request through untouched.
 
@@ -34,7 +34,7 @@ For every request it recognises as an AI crawler, it emits one JSON log line:
 
 - **`verified`** — proven either by the operator's **published IP ranges** (the request IP falls inside their authoritative CIDR list) or by **forward-confirmed reverse DNS** (rDNS resolves to the operator *and* forward-confirms back to the same IP).
 - **`impostor`** — the request failed the checks this Worker has for that crawler: the IP is not in any of its configured published range lists (all of which were read in full), or, for crawlers also checked by reverse DNS, the DNS record is missing, points at someone else's domain, or fails forward confirmation. It is a strong signal, not proof: published lists and DNS records can lag.
-- **`unverifiable`** — this Worker has no published range or rDNS suffix for the crawler (e.g. `Bytespider`, the Meta and xAI crawlers), a feed could not be fetched or fully read, or a lookup failed with nothing else to decide on. Amazonbot, and `Claude-User` requests whose user agent mentions `claude-code`, can be `verified` or `unverifiable` but are never called `impostor`.
+- **`unverifiable`** — this Worker has no published range or rDNS suffix for the crawler (e.g. `Bytespider`, the Meta and xAI crawlers), a feed could not be fetched or fully read, or a reverse DNS lookup failed or could not be completed (even if the IP is outside the published ranges). Amazonbot, and `Claude-User` requests whose user agent mentions `claude-code`, can be `verified` or `unverifiable` but are never called `impostor`.
 
 `kind` tells you *why* the bot came: `train` (model training and related crawling), `search` (indexes for a search or answer engine), `user` (fetched live for a person), `ads` (ad page checks), `scrape` (bulk data collection) or `unknown`.
 
@@ -74,7 +74,7 @@ To ship the verdicts somewhere permanent (a database, a Slack webhook, your own 
 2. **Ownership:** the resulting hostname must end in one of the operator's published rDNS suffixes (e.g. Googlebot → `.googlebot.com`).
 3. **Forward-confirm:** resolve that hostname's `A` record and require the original IP back. A `PTR` record alone is attacker-controllable, so it's never trusted on its own.
 
-Any single `verified` wins. Otherwise a failed check from either path is an `impostor`, unless a range feed was unavailable or partly unreadable, or the crawler is one that is never accused; then it is `unverifiable`.
+Any single `verified` wins. Otherwise a failed check from either path is an `impostor`, unless a range feed was unavailable or partly unreadable, a reverse DNS lookup failed or could not be completed, or the crawler is one that is never accused; then it is `unverifiable`.
 
 ## Coverage
 
@@ -94,8 +94,8 @@ Any single `verified` wins. Otherwise a failed check from either path is an `imp
 If a request carries `Signature` and `Signature-Input` headers, the log line gets `"webBotAuth": {"present": true, "verified": false, "claimedAgent": "…"}`, even when the user-agent matches no crawler (those lines have `crawler: null`). **The signature is not verified**: anyone can send these headers, and they never change `verdict`.
 
 **Known limitations:**
-- Range verification covers IPv4 and IPv6; rDNS verification is IPv4 only. An IPv6 client of an rDNS-only crawler stays `unverifiable`.
-- A failed feed fetch or DNS resolver error does not produce an `impostor` verdict on its own.
+- Range verification covers IPv4 and IPv6; rDNS verification is IPv4 only. An IPv6 client is not checked by reverse DNS, so it is judged on ranges alone: outside a fully read list it is an `impostor` (except for crawlers that are never accused), and for an rDNS-only crawler it stays `unverifiable`.
+- A failed feed fetch or DNS resolver error never produces an `impostor` verdict.
 - The crawler list and feeds are a snapshot (checked 26 November 2026). Operators add, move and rename them.
 
 ## Testing
